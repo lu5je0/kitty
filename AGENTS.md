@@ -250,6 +250,14 @@ map ctrl+b>i enable_ime
 1. `./deploy.sh` — 内部先跑 `./dev.sh build`，再删除 `/Applications/kitty.app` 旧版、复制新版过去
 2. `open /Applications/kitty.app` 启动
 
+### GitHub Actions 构建
+
+`Build Kitty fork` 在推送到 `master` 时运行，也可手动触发。产物在每次运行的 Artifacts 中下载。
+
+- `kitty-macos-universal.zip` 解压后得到支持 Apple Silicon 和 Intel 的 `kitty.app`，包含 Python 和运行库，使用临时代码签名。打包适配器调用上游 bypy freezer，构建后移开依赖目录再验证应用可启动。
+- `kitty-linux-x86_64.nix-export.zst` 包含 Nix 包及其运行依赖。用 `zstd -dc kitty-linux-x86_64.nix-export.zst | sudo nix-store --import` 导入自己信任的构建，再用 Actions 摘要里的 store 路径执行 `nix profile add /nix/store/…-kitty-lu5je0-版本`。也可通过 `nix build github:lu5je0/kitty#kitty` 从源码构建。
+- `flake.nix` 复用锁定的 nixpkgs Kitty 包定义并从当前 fork 检出构建。Go 依赖变化时更新其中的 `vendorHash`。
+
 ## 用户配置（~/.dotfiles/kitty/）
 
 - `macos.conf`：`macos_titlebar_tabs yes`
