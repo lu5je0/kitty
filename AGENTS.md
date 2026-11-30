@@ -250,14 +250,6 @@ map ctrl+b>i enable_ime
 1. `./deploy.sh` — 内部先跑 `./dev.sh build`，再删除 `/Applications/kitty.app` 旧版、复制新版过去
 2. `open /Applications/kitty.app` 启动
 
-### GitHub Actions 构建
-
-`Build Kitty fork` 在推送到 `master` 时运行，也可手动触发。产物在每次运行的 Artifacts 中下载。
-
-- Linux x86_64 和 macOS Apple Silicon 均生成 `kitty-<system>.nix-export.zst`，包含 Nix 包及运行依赖，macOS 输出自带 `Applications/kitty.app`。可用 `zstd -dc <文件> | sudo nix-store --import` 导入自己信任的构建，再用 Actions 摘要中的 store 路径执行 `nix profile add <store 路径>`。
-- master 构建会将签名的包发布到对应平台的 `nix-cache-<system>` 分支。工作流和客户端都引用同一个 GitHub flake 提交。
-- `flake.nix` 复用锁定的 nixpkgs Kitty 包定义并从当前 fork 检出构建。Go 依赖变化时更新其中的 `vendorHash`。
-
 ## 用户配置（~/.dotfiles/kitty/）
 
 - `macos.conf`：`macos_titlebar_tabs yes`
