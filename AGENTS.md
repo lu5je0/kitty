@@ -254,8 +254,8 @@ map ctrl+b>i enable_ime
 
 `Build Kitty fork` 在推送到 `master` 时运行，也可手动触发。产物在每次运行的 Artifacts 中下载。
 
-- `kitty-macos-universal.zip` 解压后得到支持 Apple Silicon 和 Intel 的 `kitty.app`，包含 Python 和运行库，使用临时代码签名。打包适配器调用上游 bypy freezer，构建后移开依赖目录再验证应用可启动。
-- `kitty-linux-x86_64.nix-export.zst` 包含 Nix 包及其运行依赖。用 `zstd -dc kitty-linux-x86_64.nix-export.zst | sudo nix-store --import` 导入自己信任的构建，再用 Actions 摘要里的 store 路径执行 `nix profile add /nix/store/…-kitty-lu5je0-版本`。也可通过 `nix build github:lu5je0/kitty#kitty` 从源码构建。
+- Linux x86_64 和 macOS Apple Silicon 均生成 `kitty-<system>.nix-export.zst`，包含 Nix 包及运行依赖，macOS 输出自带 `Applications/kitty.app`。可用 `zstd -dc <文件> | sudo nix-store --import` 导入自己信任的构建，再用 Actions 摘要中的 store 路径执行 `nix profile add <store 路径>`。
+- master 构建会将签名的包发布到对应平台的 `nix-cache-<system>` 分支。工作流和客户端都引用同一个 GitHub flake 提交。
 - `flake.nix` 复用锁定的 nixpkgs Kitty 包定义并从当前 fork 检出构建。Go 依赖变化时更新其中的 `vendorHash`。
 
 ## 用户配置（~/.dotfiles/kitty/）

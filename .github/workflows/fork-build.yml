@@ -13,100 +13,57 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  macos:
-    name: macOS application
-    runs-on: macos-26
-    timeout-minutes: 40
+  build:
+    name: Nix package (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: x86_64-linux
+            runner: ubuntu-24.04
+          - system: aarch64-darwin
+            runner: macos-26
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: write
     env:
-      BYPY_ROOT: /Users/Shared/kitty-build
-      BYPY_UNIVERSAL: 'true'
-      BYPY_DEPLOY_TARGET: '12.0'
-      CC: /usr/bin/clang
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/checkout@v7.0.1
-        with:
-          repository: kovidgoyal/bypy
-          ref: 3be4e702d2da269c611dd194979e6e0b4cfe6a11
-          path: build/bypy-runtime
-          persist-credentials: false
-      - uses: actions/setup-go@v7.0.0
-        with:
-          go-version-file: go.mod
-      - uses: actions/setup-python@v7.1.0
-        with:
-          python-version: '3.14'
-      - name: Fetch prebuilt dependencies
-        run: |
-          prefix="$BYPY_ROOT/sw/sw"
-          mkdir -p "$prefix" fonts
-          ln -s "$GITHUB_WORKSPACE" "$BYPY_ROOT/src"
-          curl --fail --location --retry 3 \
-            https://download.calibre-ebook.com/ci/kitty/macos-64.tar.xz \
-            --output "$RUNNER_TEMP/kitty-macos-deps.tar.xz"
-          tar -xf "$RUNNER_TEMP/kitty-macos-deps.tar.xz" -C "$prefix"
-          curl --fail --location --retry 3 \
-            https://github.com/ryanoasis/nerd-fonts/releases/download/v3.5.0/NerdFontsSymbolsOnly.tar.xz \
-            --output "$RUNNER_TEMP/kitty-fonts.tar.xz"
-          tar -xf "$RUNNER_TEMP/kitty-fonts.tar.xz" -C fonts SymbolsNerdFontMono-Regular.ttf
-      - name: Build documentation
-        run: |
-          prefix="$BYPY_ROOT/sw/sw"
-          python -m pip install --target "$RUNNER_TEMP/kitty-docs" -r docs/requirements.txt
-          export PKGCONFIG_EXE="$prefix/bin/pkg-config"
-          export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
-          export SLANGC="$prefix/bin/slangc"
-          export MACOSX_DEPLOYMENT_TARGET="$BYPY_DEPLOY_TARGET"
-          "$prefix/bin/python" setup.py build
-          export KITTEN_EXE_FOR_DOCS="$GITHUB_WORKSPACE/kitty/launcher/kitty.app/Contents/MacOS/kitten"
-          PYTHONPATH="$RUNNER_TEMP/kitty-docs" make docs "SPHINXBUILD=$prefix/bin/python -m sphinx"
-      - name: Build and verify the application
-        run: |
-          prefix="$BYPY_ROOT/sw/sw"
-          export PATH="$prefix/bin:$PATH"
-          export PYTHONPATH="$GITHUB_WORKSPACE/build/bypy-runtime"
-          app="$RUNNER_TEMP/kitty.app"
-          "$prefix/bin/python" .github/scripts/build-macos.py "$app" </dev/null
-          find "$app/Contents/Resources/Python" -type f -name '*.so' \
-            -exec codesign --force --sign - {} +
-          codesign --force --deep --sign - "$app"
-          codesign --verify --deep --strict "$app"
-          lipo "$app/Contents/MacOS/kitty" -verify_arch arm64 x86_64
-          lipo "$app/Contents/MacOS/kitten" -verify_arch arm64 x86_64
-          mv "$prefix" "$RUNNER_TEMP/kitty-build-dependencies"
-          "$app/Contents/MacOS/kitty" --version
-          "$app/Contents/MacOS/kitten" --version
-          "$app/Contents/MacOS/kitty" +runpy 'from kitty.config import load_config; assert load_config(overrides=("native_titlebar_tabs yes",)).native_titlebar_tabs'
-          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/kitty-macos-universal.zip"
-      - uses: actions/upload-artifact@v7.0.1
-        with:
-          path: ${{ runner.temp }}/kitty-macos-universal.zip
-          archive: false
-          if-no-files-found: error
-
-  linux:
-    name: Linux Nix package
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
+      PACKAGE_SYSTEM: ${{ matrix.system }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@v31.11.1
-      - name: Build and export the Nix package
+      - name: Build and export Kitty
         run: |
-          nix build .#kitty --out-link "$RUNNER_TEMP/kitty-result" --print-build-logs
+          package="github:$GITHUB_REPOSITORY/$GITHUB_SHA#kitty"
+          nix build "$package^*" --out-link "$RUNNER_TEMP/kitty-result" \
+            --print-out-paths --print-build-logs > "$RUNNER_TEMP/kitty-outputs"
           "$RUNNER_TEMP/kitty-result/bin/kitty" --version
           "$RUNNER_TEMP/kitty-result/bin/kitten" --version
-          nix-store --query --requisites "$RUNNER_TEMP/kitty-result" > "$RUNNER_TEMP/kitty-paths"
-          mapfile -t paths < "$RUNNER_TEMP/kitty-paths"
-          nix-store --export "${paths[@]}" | zstd -T0 -o "$RUNNER_TEMP/kitty-linux-x86_64.nix-export.zst"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            test -f "$RUNNER_TEMP/kitty-result/Applications/kitty.app/Contents/Info.plist"
+          fi
+
+          outputs=()
+          while IFS= read -r path; do outputs+=("$path"); done < "$RUNNER_TEMP/kitty-outputs"
+          nix-store --query --requisites "${outputs[@]}" > "$RUNNER_TEMP/kitty-paths"
+          paths=()
+          while IFS= read -r path; do paths+=("$path"); done < "$RUNNER_TEMP/kitty-paths"
+          nix-store --export "${paths[@]}" | zstd -T0 -o "$RUNNER_TEMP/kitty-$PACKAGE_SYSTEM.nix-export.zst"
           printf "Nix package: \`%s\`\n" "$(readlink "$RUNNER_TEMP/kitty-result")" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7.0.1
         with:
-          path: ${{ runner.temp }}/kitty-linux-x86_64.nix-export.zst
+          path: ${{ runner.temp }}/kitty-${{ matrix.system }}.nix-export.zst
           archive: false
           if-no-files-found: error
+      - name: Publish to the Nix cache
+        if: github.ref == 'refs/heads/master'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIX_CACHE_SIGNING_KEY: ${{ secrets.NIX_CACHE_SIGNING_KEY }}
+          NIX_CACHE_BRANCH: nix-cache-${{ matrix.system }}
+        run: |
+          outputs=()
+          while IFS= read -r path; do outputs+=("$path"); done < "$RUNNER_TEMP/kitty-outputs"
+          bash .github/scripts/publish-nix-cache.sh "${outputs[@]}"

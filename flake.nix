@@ -2,19 +2,18 @@
   description = "lu5je0's Kitty fork";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/release-26.11";
+  inputs.nixpkgs-darwin.url = "github:NixOS/nixpkgs/nixpkgs-26.05-darwin";
 
   outputs =
-    { self, nixpkgs }:
+    { self, nixpkgs, nixpkgs-darwin }:
     let
-      system = "x86_64-linux";
-      pkgs = nixpkgs.legacyPackages.${system};
       src = self.outPath;
       version = builtins.concatStringsSep "." (
         builtins.match ".*version: Version = Version\\(([0-9]+), ([0-9]+), ([0-9]+)\\).*" (
           builtins.readFile ./kitty/constants.py
         )
       );
-      kitty = pkgs.kitty.overrideAttrs (old: {
+      buildKitty = pkgs: pkgs.kitty.overrideAttrs (old: {
         pname = "kitty-lu5je0";
         inherit src version;
 
@@ -29,8 +28,18 @@
           homepage = "https://github.com/lu5je0/kitty";
         };
       });
+      packagesFor =
+        pkgs:
+        let
+          kitty = buildKitty pkgs;
+        in
+        {
+          inherit kitty;
+          default = kitty;
+        };
     in
     {
-      packages.${system} = { inherit kitty; default = kitty; };
+      packages.x86_64-linux = packagesFor nixpkgs.legacyPackages.x86_64-linux;
+      packages.aarch64-darwin = packagesFor nixpkgs-darwin.legacyPackages.aarch64-darwin;
     };
 }
