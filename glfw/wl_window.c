@@ -3545,7 +3545,11 @@ add_drag_watch(int fd) {
 int
 _glfwPlatformChangeDragImage(const GLFWimage *thumbnail) {
     if (!thumbnail || !thumbnail->pixels) return 0;
+    GLFWimage preview = *thumbnail;
+    uint8_t *pixels = wl_titlebar_tabs_drag_preview(_glfwWindowForId(_glfw.drag.window_id), &preview, NULL, NULL);
+    if (pixels) thumbnail = &preview;
     struct wl_buffer *icon_buffer = createShmBuffer(thumbnail, false, true);
+    free(pixels);
     if (!icon_buffer) return ENOMEM;
     debug_input("ChangeDragImage: %dx%d icon=%p pending=%p\n", thumbnail->width, thumbnail->height, (void*)icon_buffer, (void*)_glfw.wl.drag.toplevel_buffer);
     _GLFWwindow *window = _glfwWindowForId(_glfw.drag.window_id);
@@ -3758,12 +3762,24 @@ _glfwPlatformStartDrag(_GLFWwindow *window, const GLFWimage *thumbnail) {
 
     struct wl_buffer *icon_buffer = NULL;
 
+    int hot_x = 0, hot_y = 0;
+    struct wl_surface *origin = window->wl.surface;
+
     // Set up the drag icon surface if thumbnail is provided
     if (thumbnail && thumbnail->pixels) {
         _glfw.wl.drag.drag_icon = wl_compositor_create_surface(_glfw.wl.compositor);
         if (!_glfw.wl.drag.drag_icon) return ENOMEM;
         wl_surface_add_listener(_glfw.wl.drag.drag_icon, &drag_icon_surface_listener, NULL);
+        GLFWimage preview = *thumbnail;
+        uint8_t *pixels = wl_titlebar_tabs_drag_preview(window, &preview, &hot_x, &hot_y);
+        if (pixels) {
+            thumbnail = &preview;
+            // wlroots checks the grab serial against the exact surface under the pointer.
+            if (!_glfw.wl.xdg_toplevel_drag_manager_v1 && window->wl.decorations.focus == CSD_titlebar && window->wl.decorations.titlebar.surface)
+                origin = window->wl.decorations.titlebar.surface;
+        }
         icon_buffer = createShmBuffer(thumbnail, false, true);
+        free(pixels);
         if (!icon_buffer) return ENOMEM;
         if (_glfw.wl.wp_viewporter) {
             double f_scale = _glfwWaylandWindowScale(window);
@@ -3796,7 +3812,13 @@ _glfwPlatformStartDrag(_GLFWwindow *window, const GLFWimage *thumbnail) {
             // The surface gets the DND role when start_drag is called. Committing
             // before role assignment means mutter won't process the buffer through
             // the DND surface role's apply_state path.
-            wl_surface_attach(_glfw.wl.drag.drag_icon, icon_buffer, 0, 0);
+#ifdef WL_SURFACE_OFFSET_SINCE_VERSION
+            if (_glfw.wl.compositorVersion >= WL_SURFACE_OFFSET_SINCE_VERSION && (hot_x || hot_y)) {
+                wl_surface_offset(_glfw.wl.drag.drag_icon, -hot_x, -hot_y);
+                hot_x = hot_y = 0;
+            }
+#endif
+            wl_surface_attach(_glfw.wl.drag.drag_icon, icon_buffer, -hot_x, -hot_y);
             wl_surface_damage(_glfw.wl.drag.drag_icon, 0, 0, INT32_MAX, INT32_MAX);
         }
     }
@@ -3806,13 +3828,13 @@ _glfwPlatformStartDrag(_GLFWwindow *window, const GLFWimage *thumbnail) {
     wl_data_device_start_drag(
         _glfw.wl.dataDevice,
         _glfw.wl.drag.source,
-        window->wl.surface,
+        origin,
         _glfw.wl.drag.toplevel_drag ? NULL : _glfw.wl.drag.drag_icon,
         _glfw.wl.pointer_grab_serial);
 
     if (_glfw.wl.drag.toplevel_drag) {
         // Attach the toplevel AFTER start_drag, otherwise doesnt work on mutter
-        xdg_toplevel_drag_v1_attach(_glfw.wl.drag.toplevel_drag, _glfw.wl.drag.toplevel_xdg_toplevel, 0, 0);
+        xdg_toplevel_drag_v1_attach(_glfw.wl.drag.toplevel_drag, _glfw.wl.drag.toplevel_xdg_toplevel, hot_x, hot_y);
     } else if (_glfw.wl.drag.drag_icon) {
         // For non-toplevel drag: now that start_drag has assigned the DND role
         // to the icon surface, commit the pending buffer+damage state. This

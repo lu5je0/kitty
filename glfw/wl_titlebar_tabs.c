@@ -191,6 +191,8 @@ typedef struct WaylandTabBarState {
     int drag_index;             // live slot the dragged tab currently occupies
     int last_drag_x;            // scaled px, for drag direction
     bool drag_out;              // cursor beyond bar +- DETACH_MARGIN: tear-off zone
+    GLFWid preview_drag_id;
+    int preview_header_height;
     // translucent tab that follows the cursor outside the bar during a
     // tear-off drag; a desync child of the *titlebar* surface (which commits
     // on every drag redraw, applying our set_position)
@@ -692,10 +694,10 @@ blend_mask_columns(Canvas *tab, const uint8_t *mask, int mask_stride, int mask_l
 }
 
 static void
-draw_cached_text(_GLFWwindow *window, Canvas *tab, WaylandTabEntry *t, uint32_t fg, double fscale) {
+draw_cached_text(_GLFWwindow *window, Canvas *tab, WaylandTabEntry *t, uint32_t fg, double fscale, bool show_close) {
     if (!t->mask || !t->mask_text_w) return;
     const int box_x = (int)round(TEXT_LEFT_PADDING * fscale);
-    const int box_w = tab->width - box_x - (int)round(TEXT_RIGHT_MARGIN * fscale);
+    const int box_w = tab->width - box_x - (show_close ? (int)round(TEXT_RIGHT_MARGIN * fscale) : box_x);
     if (box_w <= 0) return;
     const int h = tab->height < t->mask_h ? tab->height : t->mask_h;
     const uint32_t fg_argb = 0xff000000u | fg;
@@ -735,7 +737,7 @@ render_tab_canvas(_GLFWwindow *window, WaylandTabEntry *t, Canvas *tab, double f
 
     // title text, centered, in the box (8, *, w - 8 - 22, full height)
     ensure_text_mask(window, t, tab->height, fscale);
-    draw_cached_text(window, tab, t, fg, fscale);
+    draw_cached_text(window, tab, t, fg, fscale, true);
 
     // close button: rect is (w-20, (h-14)/2, 14, 14) in logical units
     const double close_x = tab->width - CLOSE_RECT_RIGHT_OFFSET * fscale, close_size = CLOSE_RECT_SIZE * fscale;
@@ -1878,4 +1880,85 @@ wl_titlebar_tabs_adjust_metrics(_GLFWwindow *window) {
     decs.metrics.visible_titlebar_height = height;
     decs.metrics.vertical = decs.metrics.width + decs.metrics.top;
     return true;
+}
+
+// Both DND images share the same header and pointer anchor. The second
+// image adds the terminal screenshot below it. Keep the shadow outside the
+// content so it never darkens the terminal or the tab title.
+static void
+paint_drag_preview(uint8_t *out, const Canvas *header, const uint8_t *body, int body_h, int pad, double scale) {
+    const int w = header->width, h = header->height + body_h;
+    const double r = fmin(TAB_CORNER_RADIUS * scale, w * .5);
+    const double sigma = 4 * scale;
+    for (int y = -pad; y < h + pad; y++) {
+        const double dy = fabs(y + .5 - h * .5) - h * .5 + r;
+        for (int x = -pad; x < w + pad; x++, out += 4) {
+            const double dx = fabs(x + .5 - w * .5) - w * .5 + r;
+            const double d = (dx > 0 && dy > 0 ? sqrt(dx * dx + dy * dy) : fmax(dx, dy)) - r;
+            if (d >= .5 || x < 0 || x >= w || y < 0 || y >= h) {
+                out[0] = out[1] = out[2] = 0;
+                out[3] = (uint8_t)(80 * exp(-.5 * d * d / (sigma * sigma)) + .5);
+                continue;
+            }
+            uint32_t color;
+            if (y < header->height) color = header->px[(size_t)y * w + x];
+            else {
+                const uint8_t *p = body + ((size_t)(y - header->height) * w + x) * 4;
+                color = (p[0] << 16) | (p[1] << 8) | p[2];
+            }
+            // A single physical pixel hairline separates even an empty
+            // shell from an identically colored terminal underneath it.
+            if (d > -1.5) {
+                const bool dark = luminance(color) < .5;
+                color = blend_argb(color, dark ? 0xffffff : 0, BORDER_SIDE_ALPHA * fmin(1, d + 1.5));
+            }
+            // Composite antialiased corners over the shadow before the
+            // Wayland conversion premultiplies the resulting straight RGBA.
+            double alpha = 1;
+            if (d > -.5) {
+                const double coverage = .5 - d;
+                alpha = coverage + (1 - coverage) * (80. / 255.);
+                color = blend_argb(0, color, coverage / alpha);
+            }
+            out[0] = (uint8_t)(color >> 16);
+            out[1] = (uint8_t)(color >> 8);
+            out[2] = (uint8_t)color;
+            out[3] = (uint8_t)(255 * alpha + .5);
+        }
+    }
+}
+
+uint8_t *
+wl_titlebar_tabs_drag_preview(_GLFWwindow *window, GLFWimage *image, int *hot_x, int *hot_y) {
+    WaylandTabBarState *s = window ? state_for_window(window->id, false) : NULL;
+    if (!s || !image->pixels || image->width <= 0 || image->height <= 0) return NULL;
+    if (hot_x) {
+        if (!s->dragging || s->pressed_on != PRESS_TAB || !_glfw.drag.needs_toplevel_on_wayland) return NULL;
+        // TabManager.start_tab_drag sends just the grid title first. Remember
+        // its height across the compositor handoff, which clears s->dragging.
+        s->preview_drag_id = _glfw.drag.instance_id;
+        s->preview_header_height = image->height;
+    } else if (!s->preview_header_height || s->preview_drag_id != _glfw.drag.instance_id) return NULL;
+    WaylandTabEntry *t = entry_for_id(s, s->drag_tab_id);
+    if (!t || image->height < s->preview_header_height) return NULL;
+    const double scale = _glfwWaylandWindowScale(window);
+    const int pad = (int)round(12 * scale), body_h = image->height - s->preview_header_height;
+    Canvas header = {.width = image->width, .height = (int)round(TAB_HEIGHT * scale)};
+    const int w = header.width + 2 * pad, h = header.height + body_h + 2 * pad;
+    header.px = malloc((size_t)header.width * header.height * 4);
+    if (!header.px) return NULL;
+    uint8_t *pixels = malloc((size_t)w * h * 4);
+    if (!pixels) { free(header.px); return NULL; }
+    for (size_t i = 0; i < (size_t)header.width * header.height; i++) header.px[i] = 0xff000000u | t->bg;
+    ensure_text_mask(window, t, header.height, scale);
+    draw_cached_text(window, &header, t, t->fg, scale, false);
+    const uint8_t *body = image->pixels + (size_t)s->preview_header_height * image->width * 4;
+    paint_drag_preview(pixels, &header, body, body_h, pad, scale);
+    free(header.px);
+    if (hot_x) {
+        *hot_x = (int)round((pad + fmin(s->drag_grab_dx, header.width - 1)) / scale);
+        *hot_y = (int)round((pad + s->drag_grab_dy) / scale);
+    }
+    *image = (GLFWimage){.width = w, .height = h, .pixels = pixels};
+    return pixels;
 }

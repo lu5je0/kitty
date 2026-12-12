@@ -1703,6 +1703,12 @@ class Boss:
             return
         from .fast_data_types import request_callback_with_thumbnail, set_tab_being_dragged
         set_tab_being_dragged(tab.id, True, 0, 0)
+        if is_wayland() and (size := get_os_window_size(tm.os_window_id)):
+            # Fit the preview in logical pixels. Scale both axes together before
+            # the screenshot path's fixed-width clamp can squash wide windows.
+            scale = min(1., 240 / max(1, size['width']), 180 / max(1, size['height']))
+            self.request_thumbnail(tm.os_window_id, self.start_tab_drag, scale=scale, max_width=size['framebuffer_width'])
+            return
         request_callback_with_thumbnail('start_tab_drag', tm.os_window_id)
 
     def start_tab_drag(self, os_window_id: int, window_id: int, pixels: bytes, width: int, height: int) -> None:

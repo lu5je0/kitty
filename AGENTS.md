@@ -270,3 +270,9 @@ map ctrl+b>i enable_ime
 - **部署脚本工具链兜底**：fork 专属的 `deploy.sh` 在 macOS 构建时默认传入 `CC=/usr/bin/clang`（保留用户显式设置的 CC），让 Python C/ObjC 构建和 Go/cgo 外部链接均使用 Apple 工具链。否则 PATH 优先的 Nix `cc` 可能报 `library not found for -lresolv`。仅修改 fork 脚本，无上游行改动；合并时保留 macOS 分支的 CC 默认值。
 - **macOS 原生 tab 栏高度**：macOS 27.0.1 的普通标题栏实测为 32 pt。仅在创建 fork 的 tab 栏时将高于 28 pt 的标题栏收回到 28 pt（24 pt tab，上下各 2 pt），移除时还原原高。`kitty/cocoa_window.m` 使用前检查 AppKit 未公开的 `titlebarHeight` getter/setter，不支持时沿用系统布局。合并时保留在 fork 的 Titlebar tab bar 段内，无上游行改动。
 - **macOS 原生 tab 栏底色**：`macos_titlebar_color dark` 时，由 `KittyTitlebarBackgroundView` 在原生标题栏底层绘制底色（聚焦 `#393A39`，从参考图取样；失焦 `#2C2C2C`，与 Wayland 一致）。跟随窗口焦点和配置重载重绘，关闭原生 tab 栏时移除。tab 本身仍使用已有配色选项，其它标题栏颜色继续走上游路径。改动均在 `kitty/cocoa_window.m` 的 fork 段内，合并时保留该背景 view 及其挂载和移除逻辑。
+
+## Wayland 原生标签拖出预览（2026-12-12）
+
+- `kitty/boss.py` 的 fork 函数 `titlebar_tab_drag_out()` 按窗口逻辑宽高等比缩到 240×180 内，走上游截图队列，避免触发 `thumbnail_callback()` 按 300 而非实际限宽计算高度的分支。macOS 沿用原路径。
+- `glfw/wl_titlebar_tabs.{c,h}` 在 fork 内绘制原生标题、圆角、细边和阴影。上游 `TabManager.start_tab_drag()` 的第 0 张图只有标题，第 1 张图为相同标题加截图。按 GLFW 拖拽实例记下首图高度，交接后即使 `dragging` 已清除也能替换标题，保留截图。上游若改变缩略图顺序或拼接方式需同步调整。
+- `glfw/wl_window.c` 在 `_glfwPlatformStartDrag` 和 `_glfwPlatformChangeDragImage` 的 `createShmBuffer` 前后追加预览生成和释放。合并时保留两处，以及改动的三处上游调用参数：`xdg_toplevel_drag_v1_attach` 传逻辑抓取点，普通拖拽图标用负偏移（wl_surface v5 起用 offset，旧版用 attach），`wl_data_device_start_drag` 在普通图标路径且焦点仍在标题栏时传标题栏子表面，否则 wlroots 会拒绝抓取。其它拖拽仍用原图、零偏移和主表面。

@@ -50,3 +50,6 @@ void wl_titlebar_tabs_dnd_started(_GLFWwindow *window);
 // Restores native-tab dimensions after desktop settings reinitialize CSD.
 // Returns true if metrics changed; inactive windows are left untouched.
 bool wl_titlebar_tabs_adjust_metrics(_GLFWwindow *window);
+// Replace the grid tab header with a native preview. The caller frees the
+// returned RGBA storage after copying it into a Wayland buffer.
+uint8_t *wl_titlebar_tabs_drag_preview(_GLFWwindow *window, GLFWimage *image, int *hot_x, int *hot_y);
