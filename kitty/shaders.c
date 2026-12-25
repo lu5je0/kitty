@@ -2969,8 +2969,7 @@ start_os_window_rendering(OSWindow *os_window, Tab *tab) {
 static void
 draw_bottom_corner_masks(OSWindow *os_window) {
     if (!os_window->wayland_titlebar_tabs_active) return;
-    // docked (maximized/tiled/fullscreen) windows are square and borderless,
-    // same as the CSD titlebar half of the frame
+    // Match the frame drawn by the CSD titlebar.
     if (glfwWaylandTitlebarTabsRounded && !glfwWaylandTitlebarTabsRounded(os_window->handle)) return;
     double xdpi, ydpi; float xscale, yscale;
     get_os_window_content_scale(os_window, &xdpi, &ydpi, &xscale, &yscale);

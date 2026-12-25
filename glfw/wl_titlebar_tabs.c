@@ -90,7 +90,6 @@ tabs_debug_enabled(void) {
 #define BUTTON_CELL_WIDTH 28.
 #define BUTTON_CHEVRON_ARM 5.0
 #define BUTTON_CHEVRON_RISE 0.4  // vertical half-extent = arm * this
-#define BUTTON_DIAMOND_ARM 5.0   // maximize: rotated square, half-diagonal
 #define BUTTON_CROSS_ARM 4.5
 #define BUTTON_STROKE_WIDTH 1.3
 #define BUTTON_HOVER_STROKE_MULT 1.45
@@ -442,12 +441,12 @@ wl_titlebar_tabs_active(_GLFWwindow *window) {
     return s && s->count > 0;
 }
 
-// Docked (maximized/fullscreen/tiled) windows get square corners and no light
-// inner border: they have no shadow either (window_needs_shadows()) and the
-// decorative frame would just cut holes into a window flush with the screen.
 bool
 wl_titlebar_tabs_rounded(_GLFWwindow *window) {
-    return wl_titlebar_tabs_active(window) && !(window->wl.current.toplevel_states & TOPLEVEL_STATE_DOCKED);
+    const WaylandWindowState states = window->wl.current.toplevel_states;
+    if (states & TOPLEVEL_STATE_FULLSCREEN) return false;
+    // Some compositors also report tiled edges on maximized windows.
+    return wl_titlebar_tabs_active(window) && ((states & TOPLEVEL_STATE_MAXIMIZED) || !(states & TOPLEVEL_STATE_DOCKED));
 }
 
 // True while a titlebar tab drag holds the pointer. Crossing between the
@@ -993,23 +992,14 @@ render_compact_window_buttons(_GLFWwindow *window, WaylandTabBarState *s, Canvas
         canvas_blend_segment(bar, cx - a, cy + a, cx + a, cy - a, half_w, fg_rgb, 1.0);
         right = left;
     }
-    // maximize: chevron up, diamond (rotated square) while maximized
+    // maximize and restore: chevron up
     if (window->wl.wm_capabilities.maximize) {
         const int left = right - cell_w;
         const double cx = left + cell_w / 2.;
         decs.maximize.left = left; decs.maximize.width = cell_w;
-        const double half_w = stroke_for(maximize);
-        if (window->wl.current.toplevel_states & TOPLEVEL_STATE_MAXIMIZED) {
-            const double a = BUTTON_DIAMOND_ARM * fscale;
-            canvas_blend_segment(bar, cx, cy - a, cx + a, cy, half_w, fg_rgb, 1.0);
-            canvas_blend_segment(bar, cx + a, cy, cx, cy + a, half_w, fg_rgb, 1.0);
-            canvas_blend_segment(bar, cx, cy + a, cx - a, cy, half_w, fg_rgb, 1.0);
-            canvas_blend_segment(bar, cx - a, cy, cx, cy - a, half_w, fg_rgb, 1.0);
-        } else {
-            const double a = BUTTON_CHEVRON_ARM * fscale, r = a * BUTTON_CHEVRON_RISE;
-            canvas_blend_segment(bar, cx - a, cy + r, cx, cy - r, half_w, fg_rgb, 1.0);
-            canvas_blend_segment(bar, cx, cy - r, cx + a, cy + r, half_w, fg_rgb, 1.0);
-        }
+        const double a = BUTTON_CHEVRON_ARM * fscale, r = a * BUTTON_CHEVRON_RISE, half_w = stroke_for(maximize);
+        canvas_blend_segment(bar, cx - a, cy + r, cx, cy - r, half_w, fg_rgb, 1.0);
+        canvas_blend_segment(bar, cx, cy - r, cx + a, cy + r, half_w, fg_rgb, 1.0);
         right = left;
     } else { decs.maximize.left = 0; decs.maximize.width = 0; }
     // minimize: wide flat chevron down
@@ -1815,9 +1805,7 @@ glfwWaylandSetTitlebarTabs(GLFWwindow *handle, const GLFWTitlebarTab *tabs, size
     wl_titlebar_tabs_update_corner_patches(window);
 }
 
-// kitty's GL renderer draws the bottom corner cutouts and the content area's
-// light inner border; it needs the same free-floating test the CSD titlebar
-// uses so both halves of the frame agree.
+// Keep the GL content frame in sync with the CSD titlebar.
 GLFWAPI bool
 glfwWaylandTitlebarTabsRounded(GLFWwindow *handle) {
     return handle ? wl_titlebar_tabs_rounded((_GLFWwindow*)handle) : false;

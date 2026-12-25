@@ -12,9 +12,7 @@
 
 // True when this window has titlebar tabs to draw (tab list is non-empty)
 bool wl_titlebar_tabs_active(_GLFWwindow *window);
-// True when the decorative frame (rounded corners + light inner border) should
-// be drawn: tabs are active and the window is free-floating. Docked
-// (maximized/fullscreen/tiled) windows are square and borderless.
+// Draw the rounded frame for floating and maximized windows with native tabs.
 bool wl_titlebar_tabs_rounded(_GLFWwindow *window);
 // True while a titlebar tab drag holds the pointer (the implicit grab is
 // alive even if pointer_button_count was zeroed by a same-client leave)

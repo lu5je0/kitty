@@ -72,6 +72,7 @@
 
 ### 注意事项（Wayland）
 
+- 原生 tab 窗口最大化时保留普通窗口的圆角、描边和向上箭头，点击仍可还原。合并时保留 fork 的 `glfw/wl_titlebar_tabs.c` 中的 `wl_titlebar_tabs_rounded()` 和按钮绘制逻辑，标题栏、GL 内容区及 opaque region 共用该判断。全屏优先，单独平铺时仍为直角。上游窗口状态、阴影和按钮事件逻辑保持不变。
 - 布局是 macOS 的**镜像**：窗口按钮在右侧（kitty 手绘），tab 从 x=0 开始，右侧给按钮留 `num_buttons*button_size + 8*scale`。
 - **PT_PARITY = 7/6**：macOS 按 72dpi 排文字、Linux 实际 ~96dpi，同样的 font_size 下 Linux 终端格子占更多逻辑 px，macOS 常量原样用会显得 tab 栏偏小（实测同格子大小下 mac tab 48 物理 px vs 我们 41）。所以 wl_titlebar_tabs.c 的全部 tab 度量常量 = macOS 值 × 7/6（tab 高 24→28、字号 12→14 等），窗口圆角/按钮/阴影不乘。
 - 标题栏高度：正常 CSD 是 24 逻辑 px；有 tab 时首次 `glfwWaylandSetTitlebarTabs` 会把**该窗口**的 `decs.metrics` 提到 33（macOS 实测 28：1px 浅描边叠在 bar 顶 + 1px bar + 24px tab + 2px bar，×7/6 取整 33）。并把 `decs.for_window_state.width` 清零强制重建 shm 缓冲。没改 `csd_initialize_metrics()` 本身。**分数缩放下 33 会再 +1**（如 1.7）：kwin 把标题栏 subsurface 和主 surface 按各自逻辑高度独立取整成物理 px，frac(33×scale)<0.5 时两者之和比 maximize 区少 1 物理 px，窗口底边露一条壁纸缝（溢出 1px 则藏进面板后面不可见，所以把取整方向扳成向上：frac∈(0,0.5) 时 vth=34）；
