@@ -12,17 +12,23 @@ class TestImeE2E(BaseTest):
         home = os.environ.get('KT_ORIGINAL_HOME') or os.path.expanduser('~')
         if not shutil.which('nvim'):
             self.skipTest('nvim not installed')
-        if not os.path.isdir(os.path.join(home, '.dotfiles', 'vim', 'lua', 'lu5je0', 'misc', 'ime')):
+        vim = os.path.join(home, '.dotfiles', 'vim')
+        if not os.path.isdir(os.path.join(vim, 'lua', 'lu5je0', 'ext', 'ime')):
             self.skipTest('author dotfiles not present')
 
-        # test.py redirects HOME/XDG at a temp dir; point them back so nvim
-        # actually loads the configuration under test
-        env = os.environ.copy()
-        env['TERM'] = 'xterm-kitty'
-        env['HOME'] = home
-        for k in ('XDG_CONFIG_HOME', 'XDG_CONFIG_DIRS', 'XDG_DATA_DIRS', 'XDG_CACHE_HOME', 'XDG_RUNTIME_DIR'):
+        # Run the actual IME extension on a PTY without loading unrelated
+        # plugins or changing the user's input source on exit.
+        env = dict(os.environ, TERM='xterm-kitty', IME_TEST_RTP=vim, SHELL='/bin/sh')
+        for k in ('TMUX', 'SSH_TTY', 'TERM_PROGRAM', 'IME_DEBUG_LOG'):
             env.pop(k, None)
-        return self.create_pty(['nvim', '-n'], 30, 100, env=env)
+        setup = (
+            "lua vim.opt.rtp:prepend(vim.env.IME_TEST_RTP); "
+            "package.loaded['lu5je0.ext.env-keeper'] = {get=function() return true end}; "
+            "package.loaded['lu5je0.ext.tui-bridge.tui-bridge'] = {prepare_exit=function() end}; "
+            "package.loaded['lu5je0.ext.tui-bridge.ext.im'] = {ascii_now=function() end}; "
+            "require('lu5je0.ext.ime').setup()"
+        )
+        return self.create_pty(['nvim', '-u', 'NONE', '-i', 'NONE', '-n', '-c', setup], 30, 100, env=env)
 
     def _expect(self, pty, want, why, hold=0.75, timeout=20):
         def cur():

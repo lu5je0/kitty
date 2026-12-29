@@ -95,19 +95,14 @@
 
 **是什么**：让终端里的程序按 kitty window（pane 粒度，不是 OS window）**彻底旁路输入法**——IME 完全收不到按键，无法组词、无候选窗、无 preedit。不是切换到英文输入源，输入法指示图标不变。macOS 和 Wayland 都生效（机制不同，见下），X11 不做。
 
-**唯一通道：tui-bridge OSC 1337**
+**唯一通道为 OSC 1337 SetUserVar**
 
+```text
+OSC 1337 ; SetUserVar=ime_enabled=MA== BEL
+OSC 1337 ; SetUserVar=ime_enabled=MQ== BEL
 ```
-OSC 1337 ; SetUserVar=tui-bridge=<base64 of {"id":1,"module":"ime","method":"normal"|"insert","params":{}}> BEL
-```
 
-`method=normal` → 禁用 IME，`method=insert` → 启用。
-
-选这个协议的唯一理由是**让已有配置零改动直接可用**：`~/.dotfiles/zsh/vi-im-switch.zsh` 和 nvim 的 `lu5je0.misc.ime.osc.backend` 本来就在发这个消息（原先是发给 tui-bridge daemon 的），现在 kitty 自己就认，两边 base64 字节完全一致。
-
-早期版本还有一条 DEC 私有模式通道（59998，含 DECRQM 查询），**已移除**——实际没人查询，而且去掉它让 `kitty/modes.h` 和 `kitty/screen.c` 的模式相关代码完全回到上游原样。要观测状态用 Python 侧的只读属性 `screen.ime_disabled`。
-
-**为什么用转义序列而不是 `kitty @`**：零进程开销、能穿透 SSH（远端 vim 直接写 stdout 即可，不需要转发 control socket，也不需要远端装 im-select 之类的本地工具）。
+变量名区分大小写。`MA==` 是 ASCII `0`，暂停当前 pane 的 IME。`MQ==` 是 ASCII `1`，允许输入法。也接受 ST 结束符。重复提交同一值不重复切换焦点。协议单向，不回包。
 
 ### 机制（关键，改动前必读）
 
@@ -122,7 +117,7 @@ OSC 1337 ; SetUserVar=tui-bridge=<base64 of {"id":1,"module":"ime","method":"nor
 1. **`UCKeyTranslate` 会忽略 Command / Control**，对 `cmd+i` 照样返回 `i`。而 macOS 自己是对的——`interpretKeyEvents:` 把这类 key equivalent 路由到 `doCommandBySelector: (noop:)`，不产生文本，kitty 才能发出 encoded key（`CSI 105;9u`）。所以生成文本时必须排除 `GLFW_MOD_SUPER | GLFW_MOD_CONTROL`，否则 `cmd+i` 会变成字面 `i` 发给子进程，vim 的 `<D-i>` 就没了。（Ctrl 组合当初没暴露，是因为它产出的控制字符被 `is_ascii_control_char()` 清掉了。）
 2. **option-as-alt 必须优先于 IME 旁路判断**。option-as-alt 需要返回 `1`（完全不产生文本）；若先命中 IME 分支返回 `2`，会从键盘布局生成文本，US 布局下 `option+i` 就成了死键字符 `ˆ`。
 
-**OSC 通道全程在 C 层，不碰 Python**。上游的 OSC 1337 是丢给 Python 的 `Window.osc_1337()` 处理 user vars 的（`kitty/window.py:1349`），但 IME 闸门在 `keyDown:` 里每次按键都要读，走 Python 太重。所以在 `vt-parser.c` 的 `case 1337` 前面拦一手，识别出 IME 消息就在 C 里 base64 解码 + 匹配 method，然后直接置 flag、`break` 掉不再往下走；认不出来的 payload 原样落到上游路径（所以其它 user var 不受影响，有回归测试守着）。
+**OSC 在 C 层处理。** 保留 `vt-parser.c` 的 1337 分流和 `fork-ime.h` 的定长匹配。只拦截这两条完整报文，其它变量继续交给上游 `Window.osc_1337()`。本次只改 fork 文件，未改上游的 CSI、模式表和 OSC 分发逻辑。
 
 **纯声明式**：ObjC 侧每次按键实时读这个 flag，正确性不依赖任何状态转换钩子。`fork_ime_set_disabled()` 里的 `update_ime_position_for_window()` 调用纯属体验优化——只为丢弃"切换瞬间正在组的候选词"。
 
@@ -142,7 +137,7 @@ macOS 那套"每键实时读 flag"在 Wayland 行不通：IME 走 zwp_text_input
 
 | 文件 | 改动内容 |
 |---|---|
-| `kitty/fork-ime.h` | **新文件，纯 fork 专属**，零冲突。承载全部逻辑：base64 解码、极简 JSON 字段匹配、`fork_ime_set_disabled()`、以及 `ime_disabled` 属性的 getter/setter |
+| `kitty/fork-ime.h` | **新文件，纯 fork 专属**，零冲突。承载 ime_enabled 精确匹配、`fork_ime_set_disabled()`、以及 `ime_disabled` 属性的 getter/setter |
 | `kitty/vt-parser.c` | 加 2 行、删 0 行：include `fork-ime.h`，以及 `case 1337:` 开头一行 `if (code == 1337 && fork_ime_handle_osc1337(...)) break;`（必须在 `START_DISPATCH` 之前） |
 | `kitty/screen.h` | `ScreenModes` 里**单独一行** `bool mDISABLE_IME;`，不塞进上游那串 bool 列表，避免上游加模式时冲突 |
 | `kitty/screen.c` | 加 2 行、删 0 行：include `fork-ime.h`，以及 getsetters 数组里的 `{"ime_disabled", ...}`（手写一行，`GETSET` 宏用不了因为它假定字段名和属性名一致） |
@@ -151,8 +146,8 @@ macOS 那套"每键实时读 flag"在 Wayland 行不通：IME 走 zwp_text_input
 | `kitty/glfw.c` | 上游的 `filter_option` **一字未改**，新增 `ime_disabled_for_focused_window()` + `cocoa_text_input_filter()` 包一层。唯一改的上游代码是安装那一行，改为**无条件安装** filter（原来只在 `macos_option_as_alt` 开启时装） |
 | `kitty/window.py` | `Window` 类**末尾追加** `enable_ime` action（见下） |
 | `kitty/fast_data_types.pyi` | `Screen.ime_disabled: bool` 类型声明，追加在属性列表末尾 |
-| `kitty_tests/ime_mode.py` | 单元测试：两个 method、RIS 清除、**其它 user var 不被吞**、畸形 payload 被忽略、属性可写 |
-| `kitty_tests/ime_e2e.py` | 端到端：真起一个 nvim（用真实 `~/.dotfiles` 配置）在 pty 里跑，验证 startup / InsertEnter / InsertLeave / CmdlineEnter / CmdlineLeave 五个状态。没有 nvim 或 dotfiles 时自动 skip |
+| `kitty_tests/ime_mode.py` | 单元测试覆盖两种值、分包、分屏隔离、RIS 和 DECSTR、无效值、其他变量透传和属性写入 |
+| `kitty_tests/ime_e2e.py` | 真实 nvim PTY 加载 dotfiles 的 IME 扩展，隔离退出时的系统输入源操作，覆盖普通、插入、命令、终端模式和退出 |
 | `glfw/wl_text_input.c` | Wayland 生效路径（**全部纯新增，零删改**）：static `fork_ime_inhibited`、`text_input_enter` 早退 1 行、FOCUS case 顶部拦截 1 行、新 helper `fork_ime_force_disable()`、文件末尾导出 `glfwWaylandSetIMEInhibited()`；另加 cursor rectangle 保同步：`fork_cursor_rect_synced` + 包住三个 `zwp_text_input_v3_*` 请求的同名宏 + `fork_ime_resend_cursor_rectangle()` + FOCUS/CURSOR_POSITION 各 1 行调用（修第一次组词候选框跑到左上角）。冲突时全部保留 |
 | `glfw/glfw.py` | 硬编码清单加 `glfwWaylandSetIMEInhibited` 1 行 |
 | `kitty/keys.c` | `update_ime_focus()` 开头插 1 行 sync 调用；文件末尾追加 `fork_ime_sync_wayland_inhibit()` 和 `fork_ime_report_render_cursor()` 实现；`prepare_ime_position_update_event()` 末尾插 3 行（Wayland 候选框锚定 preedit 起点） |
@@ -183,20 +178,15 @@ map ctrl+b>i enable_ime
 - **macOS 和 Wayland 生效，X11 不做**（flag 能置但无效果；X11/ibus 走 `glfw/ibus_glfw.c`，需另做）。Wayland 上若设了 `GLFW_IM_MODULE=ibus`（强制走 ibus 而非 text-input-v3），同样不覆盖。
 - **Wayland 的 inhibit 是 per-seat 全局状态**，靠焦点事件链同步到"聚焦 OS window 的 active kitty window"。跨 OS window 切换时，同一事件批内理论上有一瞬间用的是旧值（compositor 的 text_input enter 和 keyboard enter 处理顺序不保证），实际无感。
 - `process_text == false` 时已带 `kUCKeyTranslateNoDeadKeysMask`，所以 **dead key / Option 组合键也一并禁用**——符合"彻底禁止"的预期。
-- **tmux/screen 会吞掉这个 OSC**，需开 `allow-passthrough`。也正因如此 nvim 侧用 `TERM == 'xterm-kitty'` 判断——tmux 里 TERM 被改写，会自动退回其它 backend。
+- **tmux**：启用 `allow-passthrough` 后通过 DCS 转发，内部 ESC 加倍。
 - **nvim 内置 terminal 里的程序管不了外层**。nvim 的终端模拟器不会把这个 OSC 转发给外层 kitty，所以在 `:terminal` 里跑的 zsh，它的 vi-mode 钩子对外层无效——那里的 IME 完全由外层 nvim 的 `TermEnter`/`TermLeave` 决定（即 terminal 模式下始终启用）。
-- **退出时必须恢复**，不能只切 ASCII。kitty 是旁路 IME 而不是切输入源，所以留着禁用状态出去，用户切输入源也救不回来。`init.lua` 的 `VimLeavePre`/`VimSuspend` 走 `backend.on_exit()`：osc backend 先发 `insert` 解除旁路，再让 **tui-bridge**（本地 JSON-RPC 子进程，和 OSC 通道无关）把输入源切成 ASCII——切输入源这件事 kitty 做不到，且 kitty 会吞掉 ime 的 OSC，那条消息根本到不了 tui-bridge daemon。ssh 时跳过切换（helper 二进制在本机）。这条退出路径**故意绕过 rate limiter**：被丢掉就没有后续事件能补救了。zsh 的 `zle-line-init` 也会在下一个提示行 enable，但 vim 不总是从交互式 shell 起的（`git commit` 编辑器、脚本），所以 nvim 侧兜底必须有。
+- **退出时必须恢复**。Neovim 挂起和退出直接发送 `ime_enabled=MQ==`，绕过限流。本地 Kitty 随后单独请求英文。SSH 只释放旁路。
 - `_glfw.ns.unicodeData` 为 NULL（TIS 不可用，极罕见）时无法生成文本，退化为不产生文本。
 
 ### 用户侧配置（~/.dotfiles/）
 
-两边都发同一个 OSC，**没有任何 kitty 专属分支**：
-
-- `vim/lua/lu5je0/misc/ime/osc/backend.lua`——原 `ssh/backend.lua` 改名而来（它本来就不只服务 ssh）。`init.lua` 的 `select_backend_module()` 在 `TERM == 'xterm-kitty'` 时优先选它，ssh 兜底也指向它。
-  - 该 backend **不实现** `keeper`/`on_change`（IME 是硬禁用，不存在"用户偷偷切回中文"）。因此 `init.lua` 的初始状态同步必须放在 `config_keeper()` **外面**——那个函数对没有 keeper 的 backend 会提前 return，否则一进 vim 不会禁用。
-  - `init.lua` 用**单个 `ModeChanged`** 事件从当前模式推导状态，而不是挂 `InsertEnter`/`InsertLeave`/`CmdlineEnter`/`CmdlineLeave`/`TermEnter`/`TermLeave` 六个边沿。硬禁用下漏掉任何一个边沿就是"某个模式打不出中文"且无法手动恢复；`ModeChanged` 不可能漏配对，还顺带覆盖了那六个从不上报的模式。另外 `BufEnter`/`WinEnter`/`FocusGained` 会重新断言一次，用来自愈内层 zsh 改过的状态。
-  - **键位映射必须用 `<Cmd>` 而不是 `:cmd<CR>`**。走 cmdline 的映射每次按键都会进出 cmdline 模式，制造出虚假的模式跳变，导致映射"结束"在 cmdline 而不是真正的目的模式（`ext/terminal.lua` 里 toggleterm 那组键就踩了这个坑：切回 terminal 后 IME 停在禁用）。`<Cmd>` 完全不改变模式。真实的模式切换（`<Esc>`、`<C-\><C-n>`）该留就留。
-  - **已知限制**：`init.lua` 保留了 rate limiter（7 次/0.5 秒），被限流的更新会**直接丢弃**。极快速地来回切模式有可能把最后一次 enable 丢掉，从而卡在禁用状态；靠下一次模式切换或 `BufEnter`/`WinEnter` 自愈。想彻底消除就把限流分支改成延后 550ms 重新 `sync`，而不是 return。
+- `vim/lua/lu5je0/ext/ime/osc/backend.lua` 发出和 Zsh 相同的两条序列。Neovim 根据 `ModeChanged` 触发开关，模式切换不受限流，同一模式重复通知可限流。
+- **键位映射**：用 `<Cmd>` 避免通过临时命令行触发不必要的模式切换。
 - `zsh/vi-im-switch.zsh`——包装 `vi-mode.zsh` 已有的 `zle-keymap-select` / `zle-line-init` / `zle-line-finish` 三个钩子（用 `functions -c` 复制原函数再调用，**不能直接重定义**，否则会干掉光标形状逻辑）。`zshrc` 里 `vi-mode.zsh` 先 source，顺序不能反。
 
 ## 特性：preedit 固定配色（preedit_foreground / preedit_background）
