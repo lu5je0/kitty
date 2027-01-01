@@ -617,7 +617,6 @@ dispatch_osc(PS *self, uint8_t *buf, size_t limit, bool is_extended_osc) {
         case 99:
         case 777:
         case 1337:
-            if (code == 1337 && fork_ime_handle_osc1337(self->screen, (char*)buf + i, limit - i)) break;  // fork-local
             START_DISPATCH
             DISPATCH_OSC_WITH_CODE(desktop_notify)
             END_DISPATCH
@@ -704,6 +703,9 @@ dispatch_osc(PS *self, uint8_t *buf, size_t limit, bool is_extended_osc) {
         case 7777: REPORT_ERROR("Ignoring OSC 7777, used by mintty for window size"); break;
         case 77119: REPORT_ERROR("Ignoring OSC 7777, used by mintty for wide chars"); break;
         case 9001: REPORT_ERROR("Ignoring OSC 9001, used by windows terminal"); break;
+        case 57426:  // fork-local: the upstream parser permits an omitted separator
+            if (buf[i - 1] == ';') fork_ime_handle_osc57426(self->screen, (char*)buf + i, limit - i);
+            break;
         default: REPORT_UKNOWN_ESCAPE_CODE("OSC", buf); break;
     }
 #undef DISPATCH_OSC

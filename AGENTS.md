@@ -95,14 +95,14 @@
 
 **是什么**：让终端里的程序按 kitty window（pane 粒度，不是 OS window）**彻底旁路输入法**——IME 完全收不到按键，无法组词、无候选窗、无 preedit。不是切换到英文输入源，输入法指示图标不变。macOS 和 Wayland 都生效（机制不同，见下），X11 不做。
 
-**唯一通道为 OSC 1337 SetUserVar**
+**唯一通道为 OSC 57426**
 
 ```text
-OSC 1337 ; SetUserVar=ime_enabled=MA== BEL
-OSC 1337 ; SetUserVar=ime_enabled=MQ== BEL
+OSC 57426;pico;ime;enabled=0 BEL
+OSC 57426;pico;ime;enabled=1 BEL
 ```
 
-变量名区分大小写。`MA==` 是 ASCII `0`，暂停当前 pane 的 IME。`MQ==` 是 ASCII `1`，允许输入法。也接受 ST 结束符。重复提交同一值不重复切换焦点。协议单向，不回包。
+只接受区分大小写的完整报文。`enabled=0` 暂停当前 pane 的 IME，`enabled=1` 允许输入法。也接受 ST 结束符。重复提交同一值不重复切换焦点。协议单向，不回包。
 
 ### 机制（关键，改动前必读）
 
@@ -117,7 +117,7 @@ OSC 1337 ; SetUserVar=ime_enabled=MQ== BEL
 1. **`UCKeyTranslate` 会忽略 Command / Control**，对 `cmd+i` 照样返回 `i`。而 macOS 自己是对的——`interpretKeyEvents:` 把这类 key equivalent 路由到 `doCommandBySelector: (noop:)`，不产生文本，kitty 才能发出 encoded key（`CSI 105;9u`）。所以生成文本时必须排除 `GLFW_MOD_SUPER | GLFW_MOD_CONTROL`，否则 `cmd+i` 会变成字面 `i` 发给子进程，vim 的 `<D-i>` 就没了。（Ctrl 组合当初没暴露，是因为它产出的控制字符被 `is_ascii_control_char()` 清掉了。）
 2. **option-as-alt 必须优先于 IME 旁路判断**。option-as-alt 需要返回 `1`（完全不产生文本）；若先命中 IME 分支返回 `2`，会从键盘布局生成文本，US 布局下 `option+i` 就成了死键字符 `ˆ`。
 
-**OSC 在 C 层处理。** 保留 `vt-parser.c` 的 1337 分流和 `fork-ime.h` 的定长匹配。只拦截这两条完整报文，其它变量继续交给上游 `Window.osc_1337()`。本次只改 fork 文件，未改上游的 CSI、模式表和 OSC 分发逻辑。
+**OSC 在 C 层处理。** 合并时保留 `vt-parser.c` 的独立 `case 57426:` 和 `fork-ime.h` 的定长匹配。上游允许省略分隔符，因此在分发前检查分号。OSC 1337 完全交给上游。
 
 **纯声明式**：ObjC 侧每次按键实时读这个 flag，正确性不依赖任何状态转换钩子。`fork_ime_set_disabled()` 里的 `update_ime_position_for_window()` 调用纯属体验优化——只为丢弃"切换瞬间正在组的候选词"。
 
@@ -137,8 +137,8 @@ macOS 那套"每键实时读 flag"在 Wayland 行不通：IME 走 zwp_text_input
 
 | 文件 | 改动内容 |
 |---|---|
-| `kitty/fork-ime.h` | **新文件，纯 fork 专属**，零冲突。承载 ime_enabled 精确匹配、`fork_ime_set_disabled()`、以及 `ime_disabled` 属性的 getter/setter |
-| `kitty/vt-parser.c` | 加 2 行、删 0 行：include `fork-ime.h`，以及 `case 1337:` 开头一行 `if (code == 1337 && fork_ime_handle_osc1337(...)) break;`（必须在 `START_DISPATCH` 之前） |
+| `kitty/fork-ime.h` | **新文件，纯 fork 专属**，零冲突。承载 `pico;ime;enabled` 精确匹配、`fork_ime_set_disabled()`、以及 `ime_disabled` 属性的 getter/setter |
+| `kitty/vt-parser.c` | 保留新增的 `fork-ime.h` 引用及 OSC 分支末尾的 `case 57426:`，上游分支保持原样 |
 | `kitty/screen.h` | `ScreenModes` 里**单独一行** `bool mDISABLE_IME;`，不塞进上游那串 bool 列表，避免上游加模式时冲突 |
 | `kitty/screen.c` | 加 2 行、删 0 行：include `fork-ime.h`，以及 getsetters 数组里的 `{"ime_disabled", ...}`（手写一行，`GETSET` 宏用不了因为它假定字段名和属性名一致） |
 | `glfw/cocoa_window.m` | `keyDown:`/`flagsChanged:` 支持 filter 返回值 `2`；`keyDown:` 的 `else` 分支在 `ime_disabled` 时把 `UCKeyTranslate` 结果填进 `_glfw.ns.text`（排除 super/ctrl，见上面坑 1） |
@@ -169,7 +169,7 @@ macOS 那套"每键实时读 flag"在 Wayland 行不通：IME 走 zwp_text_input
 map ctrl+b>i enable_ime
 ```
 
-- **一次性**，不是粘性覆盖。终端里的程序下一次发 `method=normal` 照样会再禁用（nvim 的 `ModeChanged` 很快就会来一次）。之所以不做粘性 override，是为了不在 `ScreenModes` 加第二个 bool，也不引入用户看不见的隐藏状态。
+- **一次性**，不是粘性覆盖。终端里的程序下一次发 `enabled=0` 照样会再禁用（nvim 的 `ModeChanged` 很快就会来一次）。之所以不做粘性 override，是为了不在 `ScreenModes` 加第二个 bool，也不引入用户看不见的隐藏状态。
 - action 不需要在任何地方注册：`parse_key_action` 对无参 action 直接透传函数名，`Boss.dispatch_action` 会在 Boss / Tab / Window 上依次 `getattr`。
 - 因此 `screen.ime_disabled` 从只读变成可读写；setter 走 `fork_ime_set_disabled()`，和 OSC 路径同一个入口。
 
@@ -180,7 +180,7 @@ map ctrl+b>i enable_ime
 - `process_text == false` 时已带 `kUCKeyTranslateNoDeadKeysMask`，所以 **dead key / Option 组合键也一并禁用**——符合"彻底禁止"的预期。
 - **tmux**：启用 `allow-passthrough` 后通过 DCS 转发，内部 ESC 加倍。
 - **nvim 内置 terminal 里的程序管不了外层**。nvim 的终端模拟器不会把这个 OSC 转发给外层 kitty，所以在 `:terminal` 里跑的 zsh，它的 vi-mode 钩子对外层无效——那里的 IME 完全由外层 nvim 的 `TermEnter`/`TermLeave` 决定（即 terminal 模式下始终启用）。
-- **退出时必须恢复**。Neovim 挂起和退出直接发送 `ime_enabled=MQ==`，绕过限流。本地 Kitty 随后单独请求英文。SSH 只释放旁路。
+- **退出时必须恢复**。Neovim 挂起和退出直接发送 `enabled=1`，绕过限流。Kitty 忽略随后发给 Pico 的 `mode=en`，本地和 SSH 一致。
 - `_glfw.ns.unicodeData` 为 NULL（TIS 不可用，极罕见）时无法生成文本，退化为不产生文本。
 
 ### 用户侧配置（~/.dotfiles/）
@@ -218,7 +218,7 @@ map ctrl+b>i enable_ime
 2. 冲突处理：
    - `kitty/options/parse.py`、`types.py` 等生成文件：正常用 `./kitty/launcher/kitty +launch gen config` 重新生成；但本机 `gen/config.py` 在 Python 3.14 下跑不起来，只能手工并集并校验（见下）
    - `glfw/cocoa_window.m`：保持 `apply_window_corner_curve` 删除状态；`keyDown:`/`flagsChanged:` 里的 `filter_result` / `ime_disabled` 改动要保留（上游经常动这几行的 `process_text` 计算）
-   - `kitty/vt-parser.c`：`case 1337:` 那行 `fork_ime_handle_osc1337(...)` 拦截要保留，且必须在 `START_DISPATCH` 之前
+   - `kitty/vt-parser.c`：保留独立的 `case 57426:` 及分隔符检查，其他 OSC 走上游逻辑
    - `glfw/wl_text_input.c`：fork 的 4 处纯新增（`fork_ime_inhibited`、enter 早退行、FOCUS case 拦截行 + `fork_ime_force_disable()`、末尾 `glfwWaylandSetIMEInhibited()`）要保留；`kitty/keys.c` `update_ime_focus` 开头、`kitty/glfw.c` `window_focus_callback`、`kitty/screen.c` `do_screen_reset` 各 1 行 fork-local 调用要保留
    - 其余文件冲突按上表理解语义手动合
 3. `./dev.sh build` 重新构建（需 Go 工具链）
@@ -250,7 +250,7 @@ map ctrl+b>i enable_ime
 
 - 合并官方 `v0.50.0`（`bb1aca6f279f1a5cfa3edd765a71650fe91b6472`）。`glfw/input.c` 的上游 titlebar font API 与 fork tab callbacks 取并集；`glfw/source-info.json` 保留两边新增源文件。生成配置与 GLFW wrapper 自动合并，保留上游新增字段及 fork 选项/导出。
 - **上游已覆盖的 IME 修复撤掉 fork 重复实现**：`3bce8cdc3` / `42eb2a1c3` 用 `screen_overlay_line_start()` 锚定 preedit 实际绘制起点（包括行尾左移），所以删除 `keys.c` 中直接用 `overlay_line.xstart` 覆盖横坐标的旧补丁；只保留 Wayland 下移 1/4 cell 的外观偏好。`2414d64e6` 的 `sync_ime_position_with_cursor()` 接管组词结束后子进程回显造成的光标移动同步，删除 `fork_ime_report_render_cursor()`、声明及每帧调用。上游在首次使用过 IME 后才启用该同步，组词中由 overlay 路径更新；合并时保留上游这一设计。
-- **IME 独立功能仍保留**：OSC 1337 按 pane 禁用、Cocoa filter 返回值 2、Wayland inhibit 每帧同步均仍需要。上游本版没有修改 `glfw/wl_text_input.c`，enable/disable 后 cursor rectangle 失效并重发的宏与 helper 也仍需保留。`glfw.c` 获焦同步放在上游 Python focus callback 之后、IME FOCUS 发送之前；失焦流程沿用上游先提交 preedit 的顺序。
+- **IME 独立功能仍保留**：OSC 57426 按 pane 禁用、Cocoa filter 返回值 2、Wayland inhibit 每帧同步均仍需要。上游本版没有修改 `glfw/wl_text_input.c`，enable/disable 后 cursor rectangle 失效并重发的宏与 helper 也仍需保留。`glfw.c` 获焦同步放在上游 Python focus callback 之后、IME FOCUS 发送之前；失焦流程沿用上游先提交 preedit 的顺序。
 - `kitty/state.h` 接受上游 `ShaderAnimEventMask` 与 pointer-map 字段，fork 的 `wayland_titlebar_tabs_active` 移到 `OSWindow` 真正末尾。`shaders.c` 同时保留上游 pointer-map helper 与 fork 底角 helper；底角仍在帧末先描边后裁角。
 - `kitty/shaders/slang.py` 新增的上游 `SlangShaderQuery.preprocessed` 原本通过 stdin 送源代码，改为复用 fork `run_slangc_with_source()`（移除命令末尾 stdin 参数、替换 subprocess 调用），兼容 Nix shader-slang；保留上游 `-E`、include dirs 与 invocation tracker。pipeline 的 `fragment_main` / `pointer_map` defines 和 `POINTER_MAP_SIZE` 取上游，输入仍走临时文件。
 - 旧文档提到的 `on_tab_drop_move` 中 `laid_out_once` guard 已于 v0.49.2 合并撤掉：上游 `tab_insertion_target_at` / `_drop_spans()` 已安全处理未 layout 的网格 tab bar，不要恢复旧拖放算法。

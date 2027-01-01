@@ -13,17 +13,14 @@ fork_ime_set_disabled(Screen *screen, bool val) {
     update_ime_position_for_window(screen->window_id, false, val ? -1 : 1);
 }
 
-// The OSC parser has already stripped BEL or ST. Only accept the exact
-// Base64 encoding of one ASCII digit. Leave other user variables to kitty.
-static inline bool
-fork_ime_handle_osc1337(Screen *screen, const char *payload, size_t sz) {
-    static const char off[] = "SetUserVar=ime_enabled=MA==";
-    static const char on[]  = "SetUserVar=ime_enabled=MQ==";
-    if (sz != sizeof(off) - 1) return false;
-    const bool disable = memcmp(payload, off, sz) == 0;
-    if (!disable && memcmp(payload, on, sz) != 0) return false;
-    fork_ime_set_disabled(screen, disable);
-    return true;
+// The OSC parser has already stripped BEL or ST. Ignore language requests.
+static inline void
+fork_ime_handle_osc57426(Screen *screen, const char *payload, size_t sz) {
+    static const char off[] = "pico;ime;enabled=0";
+    static const char on[]  = "pico;ime;enabled=1";
+    if (sz != sizeof(off) - 1) return;
+    if (memcmp(payload, off, sz) == 0) fork_ime_set_disabled(screen, true);
+    else if (memcmp(payload, on, sz) == 0) fork_ime_set_disabled(screen, false);
 }
 
 /* Screen.ime_disabled, so the state is observable from tests and from the debug
